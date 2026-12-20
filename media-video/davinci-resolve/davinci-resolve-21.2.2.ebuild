@@ -5,13 +5,9 @@ EAPI=8
 
 inherit desktop udev xdg
 
-# Upstream names the archive after a TWO-component version ("21.1"), while the
-# API that .autoupdate probes reports three ("21.1.0").  The ${PV%.0} strip is
-# what reconciles them, and it is only correct while the third component is 0 --
-# a hypothetical 21.1.1 would keep all three, which is also what upstream names
-# such a release.  A bump that changes this shape must re-check the file name
-# before trusting the Manifest.
-ZIP_NAME="DaVinci_Resolve_${PV%.1}_Linux"
+ZIP_VERSION="${PV%.*}"
+
+ZIP_NAME="DaVinci_Resolve_${ZIP_VERSION}_Linux"
 RUN_NAME="DaVinci_Resolve_${PV}_Linux.run"
 
 DESCRIPTION="Professional video editing, color, effects and audio post-processing"
@@ -21,9 +17,6 @@ S="${WORKDIR}"
 
 LICENSE="all-rights-reserved"
 SLOT="0"
-# ~amd64 only, and this is the one case where that is not a shortcut: Blackmagic
-# publishes a single Linux build and it is x86_64.  ARM64 exists for macOS on
-# Apple silicon, not for Linux, so there is no arm64 payload to key.
 KEYWORDS="~amd64"
 
 IUSE="video_cards_amdgpu video_cards_intel video_cards_nvidia"
@@ -36,25 +29,6 @@ BDEPEND="
 	dev-util/patchelf
 "
 
-# RDEPEND was not inherited on trust: it is the DT_NEEDED closure of every ELF
-# surviving src_prepare (scanelf -RyBF), minus the ~470 sonames the bundle ships
-# itself.  Two results are worth recording, because both are invisible in the
-# ebuild text:
-#
-#  * media-libs/libpulse is NOT here, and its absence is deliberate.  The string
-#    "libpulse" does not occur anywhere in the 7 GiB payload -- not as DT_NEEDED,
-#    not as a dlopen literal.  Resolve talks to ALSA (libasound.so.2 is a real
-#    DT_NEEDED); PulseAudio reaches it through ALSA like any other client.  The
-#    upstream overlays list it anyway, which forces PulseAudio onto anyone
-#    running plain ALSA or PipeWire.
-#  * the whole CUDA stack (libcudart, libcublas, libcudnn, libcufft) is BUNDLED
-#    under libs/, so video_cards_nvidia only has to supply libcuda.so.1 -- that
-#    is the driver, and nothing from dev-util/nvidia-cuda-toolkit is needed.
-#
-# The libs that only ever appeared through files src_prepare deletes are the
-# reason those deletions exist: bin/sqlite3 was the sole consumer of ncurses 5
-# and readline 6, and "DaVinci Control Panels Setup/libk5crypto.so.3" the sole
-# consumer of OpenSSL 1.1.  Neither version exists in the tree any more.
 RDEPEND="
 	app-arch/bzip2
 	app-arch/xz-utils
@@ -64,12 +38,12 @@ RDEPEND="
 	dev-libs/glib:2
 	dev-libs/nspr
 	dev-libs/nss
-	dev-libs/log4cxx
 	media-libs/alsa-lib
 	media-libs/fontconfig
 	media-libs/freetype
 	media-libs/glu
 	media-libs/libglvnd
+	media-libs/libpulse
 	sys-apps/dbus
 	sys-apps/util-linux
 	sys-devel/gcc:*[openmp]
@@ -218,7 +192,6 @@ src_prepare() {
 	rm -f "${squashfs}/DaVinci Control Panels Setup/libk5crypto.so.3" || die
 	rm -f "${squashfs}/share/DaVinciResolveInstaller.desktop" || die
 	rm -f "${squashfs}/scripts/"{pre_install.sh,post_install.sh,uninstall.sh} || die
-	rm -f "${squashfs}/LUT/GenLut" "${squashfs}/LUT/GenOutputLut" || die
 	rm -f "${squashfs}/bin/sqlite3" || die
 	if ! use video_cards_nvidia; then
 		rm -f \
@@ -293,7 +266,7 @@ src_prepare() {
 
 src_install() {
 	local install_dir="/opt/${PN}"
-	local app_dir="${ED}${install_dir}"
+	local app_dir="${ED}/${install_dir}"
 	local iconsrc="${app_dir}/graphics"
 
 	dodir "${install_dir}"
@@ -332,26 +305,7 @@ src_install() {
 		logs
 	do
 		keepdir "${install_dir}/${runtime_dir}"
-		fowners root:video "${install_dir}/${runtime_dir}"
-		fperms g+ws "${install_dir}/${runtime_dir}"
 	done
-
-	# Resolve creates additional runtime directories under ${install_dir}
-	# that are NOT knowable in advance -- confirmed via strace hitting
-	# mkdir("${install_dir}/Immersive", 0777) = EACCES on first launch,
-	# a top-level path this ebuild never declared via keepdir. A new
-	# directory entry requires write+execute on its PARENT, so no matter
-	# how many specific runtime_dir paths above get fixed, any directory
-	# Resolve invents at runtime that isn't already listed will fail the
-	# same way. Rather than chasing these one strace at a time, make the
-	# install root itself group-writable + setgid so new entries Resolve
-	# creates there inherit group ownership and stay writable. This does
-	# NOT touch permissions on bin/, libs/, plugins/, scripts/, or share/
-	# -- those keep the strict root:root 0755 already set above; only
-	# the top-level directory and the already-declared runtime dirs
-	# above gain group write access.
-	fowners root:video "${install_dir}"
-	fperms g+ws "${install_dir}"
 
 	cp "${app_dir}/share/"{default-config.dat,log-conf.xml} "${app_dir}/configs/" || die
 	cp "${app_dir}/share/default_cm_config.bin" "${app_dir}/DolbyVision/" || die
@@ -389,27 +343,20 @@ src_install() {
 	newicon -s 256 "${iconsrc}/blackmagicraw-player_256x256_apps.png" blackmagicraw-player.png
 	newicon -s 256 "${iconsrc}/blackmagicraw-speedtest_256x256_apps.png" blackmagicraw-speedtest.png
 
-	# -c mimetypes is load-bearing, not tidiness.  These nine names are the seven
-	# MIME types resolve.xml and blackmagicraw.xml declare, with "/" rewritten as
-	# "-" per the icon-naming spec, and a mimetype icon is only ever looked up in
-	# the mimetypes context.  newicon defaults to apps/, where nothing consults
-	# them -- verified on the installed image: without this the files land in
-	# hicolor/*/apps/ and no file manager shows an icon for a .braw or .drp.
-	# Upstream already names the braw sources "..._mimetypes.png".
-	newicon -s 64 -c mimetypes "${iconsrc}/DV_ResolveBin.png" application-x-resolvebin.png
-	newicon -s 64 -c mimetypes "${iconsrc}/DV_ResolveProj.png" application-x-resolveproj.png
-	newicon -s 64 -c mimetypes "${iconsrc}/DV_ResolveTimeline.png" application-x-resolvetimeline.png
-	newicon -s 64 -c mimetypes "${iconsrc}/DV_ServerAccess.png" application-x-resolvedbkey.png
-	newicon -s 64 -c mimetypes "${iconsrc}/DV_TemplateBundle.png" application-x-resolvetemplatebundle.png
+	newicon -s 64 "${iconsrc}/DV_ResolveBin.png" application-x-resolvebin.png
+	newicon -s 64 "${iconsrc}/DV_ResolveProj.png" application-x-resolveproj.png
+	newicon -s 64 "${iconsrc}/DV_ResolveTimeline.png" application-x-resolvetimeline.png
+	newicon -s 64 "${iconsrc}/DV_ServerAccess.png" application-x-resolvedbkey.png
+	newicon -s 64 "${iconsrc}/DV_TemplateBundle.png" application-x-resolvetemplatebundle.png
 
-	newicon -s 48 -c mimetypes "${iconsrc}/application-x-braw-clip_48x48_mimetypes.png" \
+	newicon -s 48 "${iconsrc}/application-x-braw-clip_48x48_mimetypes.png" \
 		application-x-braw-clip.png
-	newicon -s 48 -c mimetypes "${iconsrc}/application-x-braw-sidecar_48x48_mimetypes.png" \
+	newicon -s 48 "${iconsrc}/application-x-braw-sidecar_48x48_mimetypes.png" \
 		application-x-braw-sidecar.png
 
-	newicon -s 256 -c mimetypes "${iconsrc}/application-x-braw-clip_256x256_mimetypes.png" \
+	newicon -s 256 "${iconsrc}/application-x-braw-clip_256x256_mimetypes.png" \
 		application-x-braw-clip.png
-	newicon -s 256 -c mimetypes "${iconsrc}/application-x-braw-sidecar_256x256_mimetypes.png" \
+	newicon -s 256 "${iconsrc}/application-x-braw-sidecar_256x256_mimetypes.png" \
 		application-x-braw-sidecar.png
 
 	insinto /usr/share/mime/packages
@@ -427,13 +374,6 @@ pkg_postinst() {
 
 	elog "DaVinci Resolve requires a working OpenCL runtime and GPU driver."
 	elog "Install the vendor GPU stack matching your hardware if Resolve cannot detect OpenCL."
-	elog
-	elog "Resolve creates several directories under ${EPREFIX}/opt/${PN} at"
-	elog "runtime that are not known in advance. These are group-writable to"
-	elog "the 'video' group -- if the user running Resolve is not already a"
-	elog "member, add them and re-login:"
-	elog
-	elog "    usermod -aG video <username>"
 }
 
 pkg_postrm() {
