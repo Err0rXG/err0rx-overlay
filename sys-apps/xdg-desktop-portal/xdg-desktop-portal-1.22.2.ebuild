@@ -121,6 +121,13 @@ src_configure() {
 	# gst-plugin-scanner probes GPU render nodes when scanning VAAPI/NVDEC plugins
 	addpredict /dev/dri
 
+	# gst-plugin-scanner probes V4L2 video devices while scanning plugins
+	local video_node
+	for video_node in /dev/video*; do
+	  [[ -e ${video_node} ]] || continue
+	  addpredict "${video_node}"
+	done
+
 	local emesonargs=(
 		-Ddbus-service-dir="${EPREFIX}/usr/share/dbus-1/services"
 		-Dsystemd-user-unit-dir="$(systemd_get_userunitdir)"
